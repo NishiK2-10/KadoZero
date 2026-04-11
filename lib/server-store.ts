@@ -1,3 +1,10 @@
+import { Redis } from "@upstash/redis";
+
+const redis = new Redis({
+  url: process.env.UPSTASH_REDIS_REST_URL!,
+  token: process.env.UPSTASH_REDIS_REST_TOKEN!,
+});
+
 export interface Room {
   id: string;
   title: string;
@@ -16,37 +23,19 @@ export interface ServerMessage {
   sentAt: string;
 }
 
-interface KadoZeroStore {
-  rooms: Map<string, Room>;
-  messages: Map<string, ServerMessage[]>;
-}
-
-declare global {
-  // eslint-disable-next-line no-var
-  var __kadoZeroStore: KadoZeroStore | undefined;
-}
-
-// HMR でリセットされないよう globalThis に保持する
-export const db: KadoZeroStore =
-  globalThis.__kadoZeroStore ??
-  (globalThis.__kadoZeroStore = {
-    rooms: new Map(),
-    messages: new Map(),
-  });
-
-export function getRooms(): Room[] {
-  return Array.from(db.rooms.values()).sort(
+export async function getRooms(): Promise<Room[]> {
+  const rooms = (await redis.get<Room[]>("rooms")) ?? [];
+  return rooms.sort(
     (a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()
   );
 }
 
-export function getMessages(roomId: string, after?: string): ServerMessage[] {
-  const all = db.messages.get(roomId) ?? [];
-  if (!after) return all;
-  return all.filter((m) => m.sentAt > after);
+export async function roomExists(roomId: string): Promise<boolean> {
+  const rooms = (await redis.get<Room[]>("rooms")) ?? [];
+  return rooms.some((r) => r.id === roomId);
 }
 
-export function addRoom(title: string): Room {
+export async function addRoom(title: string): Promise<Room> {
   const room: Room = {
     id: `room-${Date.now()}`,
     title,
@@ -54,32 +43,40 @@ export function addRoom(title: string): Room {
     lastMessageAt: new Date().toISOString(),
     lastMessagePreview: "",
   };
-  db.rooms.set(room.id, room);
-  db.messages.set(room.id, []);
+  const rooms = (await redis.get<Room[]>("rooms")) ?? [];
+  await redis.set("rooms", [...rooms, room]);
   return room;
 }
 
-export function deleteRoom(roomId: string): boolean {
-  const existed = db.rooms.delete(roomId);
-  db.messages.delete(roomId);
-  return existed;
+export async function deleteRoom(roomId: string): Promise<void> {
+  const rooms = (await redis.get<Room[]>("rooms")) ?? [];
+  await redis.set("rooms", rooms.filter((r) => r.id !== roomId));
+  await redis.del(`messages:${roomId}`);
 }
 
-export function addMessage(msg: Omit<ServerMessage, "id" | "sentAt">): ServerMessage {
+export async function getMessages(roomId: string, after?: string): Promise<ServerMessage[]> {
+  const all = (await redis.lrange<ServerMessage>(`messages:${roomId}`, 0, -1));
+  if (!after) return all;
+  return all.filter((m) => m.sentAt > after);
+}
+
+export async function addMessage(
+  msg: Omit<ServerMessage, "id" | "sentAt">
+): Promise<ServerMessage> {
   const message: ServerMessage = {
     ...msg,
     id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     sentAt: new Date().toISOString(),
   };
-  const list = db.messages.get(msg.roomId) ?? [];
-  list.push(message);
-  db.messages.set(msg.roomId, list);
+  await redis.rpush(`messages:${msg.roomId}`, message);
 
-  // ルームの最終メッセージを更新
-  const room = db.rooms.get(msg.roomId);
-  if (room) {
-    room.lastMessageAt = message.sentAt;
-    room.lastMessagePreview = message.content.slice(0, 40);
-  }
+  const rooms = (await redis.get<Room[]>("rooms")) ?? [];
+  const updated = rooms.map((r) =>
+    r.id === msg.roomId
+      ? { ...r, lastMessageAt: message.sentAt, lastMessagePreview: message.content.slice(0, 40) }
+      : r
+  );
+  await redis.set("rooms", updated);
+
   return message;
 }

@@ -1,35 +1,40 @@
 import { NextRequest, NextResponse } from "next/server";
 
-export const maxDuration = 120;
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY ?? "";
+const GEMINI_MODEL = process.env.GEMINI_MODEL ?? "gemini-2.0-flash";
 
-const OLLAMA_BASE_URL = process.env.OLLAMA_BASE_URL || "http://localhost:11434";
-const MODEL = process.env.OLLAMA_MODEL || "qwen2.5:7b";
-
-async function callOllama(
+async function callGemini(
   prompt: string,
   system: string,
   temperature = 0.4,
-  numPredict = 300
+  maxTokens = 300
 ): Promise<string> {
-  const res = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: MODEL,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: prompt },
-      ],
-      format: "json",
-      stream: false,
-      options: { temperature, num_predict: numPredict },
-    }),
-    signal: AbortSignal.timeout(110000),
-  });
+  if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is not set");
 
-  if (!res.ok) throw new Error(`Ollama error: ${res.status}`);
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${GEMINI_API_KEY}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        system_instruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature,
+          maxOutputTokens: maxTokens,
+          responseMimeType: "application/json",
+        },
+      }),
+    }
+  );
+
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Gemini error: ${res.status} ${body}`);
+  }
+
   const data = await res.json();
-  return data.message?.content ?? "";
+  return data.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
 }
 
 // --- 自動やわらかく変換（メイン機能）---
@@ -78,7 +83,7 @@ async function softenMessage(draft: string, context: string): Promise<object> {
     ? `【直近の会話の流れ】\n${context}\n\n【変換するメッセージ】\n${draft}`
     : `【変換するメッセージ】\n${draft}`;
 
-  const raw = await callOllama(prompt, system, 0.4, 200);
+  const raw = await callGemini(prompt, system, 0.4, 200);
   return JSON.parse(raw);
 }
 
@@ -101,7 +106,7 @@ ${context ? `【直近の会話】\n${context}` : ""}
   "confidence": "medium"
 }`;
 
-  const raw = await callOllama(prompt, system, 0.4, 250);
+  const raw = await callGemini(prompt, system, 0.4, 250);
   return JSON.parse(raw);
 }
 
@@ -126,7 +131,7 @@ ${convoText}
   "repairSuggestions": ["修復の一言候補1", "修復の一言候補2", "修復の一言候補3"]
 }`;
 
-  const raw = await callOllama(prompt, system, 0.5, 300);
+  const raw = await callGemini(prompt, system, 0.5, 300);
   return JSON.parse(raw);
 }
 
@@ -142,10 +147,9 @@ export async function POST(req: NextRequest) {
       if (!draft) return NextResponse.json({ error: "draft is required" }, { status: 400 });
       result = await softenMessage(draft, context ?? "");
     } else if (mode === "analyze_draft") {
-      // 後方互換：soften と同じ処理にフォールスルー
       const { draft, context } = body;
       if (!draft) return NextResponse.json({ error: "draft is required" }, { status: 400 });
-      const softened = await softenMessage(draft, context ?? "") as { softer: string };
+      const softened = (await softenMessage(draft, context ?? "")) as { softer: string };
       result = { suggestions: { softer: softened.softer } };
     } else if (mode === "reframe_received") {
       const { message, context } = body;
@@ -164,12 +168,11 @@ export async function POST(req: NextRequest) {
     const message = err instanceof Error ? err.message : "Unknown error";
     console.error("[analyze]", message);
 
-    if (
-      message.includes("ECONNREFUSED") ||
-      message.includes("fetch failed") ||
-      message.includes("Ollama error")
-    ) {
-      return NextResponse.json({ error: "ollama_unavailable", detail: message }, { status: 503 });
+    if (message.includes("GEMINI_API_KEY is not set")) {
+      return NextResponse.json({ error: "gemini_key_missing", detail: message }, { status: 503 });
+    }
+    if (message.includes("Gemini error")) {
+      return NextResponse.json({ error: "gemini_unavailable", detail: message }, { status: 503 });
     }
 
     return NextResponse.json({ error: message }, { status: 500 });
