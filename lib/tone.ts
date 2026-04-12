@@ -79,7 +79,7 @@ export function calculateHealth(
   const selfCount = recent.filter((m) => m.senderId === "self").length;
   const otherCount = recent.length - selfCount;
   const ratio = recent.length > 0 ? selfCount / recent.length : 0.5;
-  // 0.5 が理想 → 50点。偏るほど0か100に近づく
+  // 0.5 が理想 → 50点．偏るほど0か100に近づく
   const balanceScore = Math.round(100 - Math.abs(ratio - 0.5) * 200);
 
   // 誤解リスク

@@ -15,8 +15,13 @@ interface AppStore {
   conversations: Conversation[];
   isFirstVisit: boolean;
   drafts: Record<string, string>;
-  userName: string | null;
+  userName: string | null;   // displayName（チャットに表示）
+  userId: string | null;    // 内部ID
+  loginId: string | null;   // ログイン用ID（非公開）
   setUserName: (name: string) => void;
+  setUserId: (id: string) => void;
+  setLoginId: (id: string) => void;
+  logout: () => void;
 
   setFirstVisitDone: () => void;
   initConversations: () => void;
@@ -39,8 +44,13 @@ export const useAppStore = create<AppStore>()(
       isFirstVisit: true,
       drafts: {},
       userName: null,
+      userId: null,
+      loginId: null,
 
       setUserName: (name) => set({ userName: name }),
+      setUserId: (id) => set({ userId: id }),
+      setLoginId: (id) => set({ loginId: id }),
+      logout: () => set({ userName: null, userId: null, loginId: null }),
 
       setFirstVisitDone: () => set({ isFirstVisit: false }),
 
@@ -107,6 +117,8 @@ export const useAppStore = create<AppStore>()(
         conversations: state.conversations,
         isFirstVisit: state.isFirstVisit,
         userName: state.userName,
+        userId: state.userId,
+        loginId: state.loginId,
       }),
     }
   )

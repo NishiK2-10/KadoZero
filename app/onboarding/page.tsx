@@ -131,7 +131,7 @@ export default function OnboardingPage() {
           <h1 className="text-2xl font-semibold tracking-tight text-gray-900">
             KadoZero
           </h1>
-          <p className="text-xs text-gray-400 mt-1">世界一平和なチャット</p>
+          <p className="text-xs text-gray-400 mt-1">世界一やさしいチャット</p>
         </div>
 
         {/* ステップインジケータ */}

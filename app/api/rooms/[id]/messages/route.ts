@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getMessages, addMessage, roomExists } from "@/lib/server-store";
+import { getMessages, addMessage, isParticipant } from "@/lib/server-store";
 
 interface RouteContext {
   params: Promise<{ id: string }>;
@@ -7,7 +7,9 @@ interface RouteContext {
 
 export async function GET(req: NextRequest, { params }: RouteContext) {
   const { id } = await params;
-  if (!(await roomExists(id))) {
+  const userId = req.headers.get("x-user-id");
+  if (!userId) return NextResponse.json({ error: "x-user-id required" }, { status: 401 });
+  if (!(await isParticipant(id, userId))) {
     return NextResponse.json({ error: "room not found" }, { status: 404 });
   }
   const after = req.nextUrl.searchParams.get("after") ?? undefined;
@@ -16,7 +18,9 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
 
 export async function POST(req: NextRequest, { params }: RouteContext) {
   const { id } = await params;
-  if (!(await roomExists(id))) {
+  const userId = req.headers.get("x-user-id");
+  if (!userId) return NextResponse.json({ error: "x-user-id required" }, { status: 401 });
+  if (!(await isParticipant(id, userId))) {
     return NextResponse.json({ error: "room not found" }, { status: 404 });
   }
   const body = await req.json();

@@ -16,8 +16,8 @@ const inter = Inter({
 });
 
 export const metadata: Metadata = {
-  title: "KadoZero — 世界一平和なチャット",
-  description: "本音を届ける，関係が壊れない，会話のための空間",
+  title: "KadoZero — 世界一やさしいチャット",
+  description: "世界一やさしいチャット",
 };
 
 export const viewport: Viewport = {

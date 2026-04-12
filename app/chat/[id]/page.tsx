@@ -3,7 +3,7 @@
 import { use, useEffect, useRef, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { useAppStore } from "@/lib/store";
-import { UsernamePrompt } from "@/components/UsernamePrompt";
+import { AuthModal } from "@/components/AuthModal";
 
 interface ServerMessage {
   id: string;
@@ -22,7 +22,7 @@ interface ChatPageProps {
 export default function ChatPage({ params }: ChatPageProps) {
   const { id } = use(params);
   const router = useRouter();
-  const { userName, setUserName, drafts, setDraft, clearDraft } = useAppStore();
+  const { userName, setUserName, userId, setUserId, setLoginId, drafts, setDraft, clearDraft } = useAppStore();
 
   const [mounted, setMounted] = useState(false);
   const [messages, setMessages] = useState<ServerMessage[]>([]);
@@ -42,28 +42,31 @@ export default function ChatPage({ params }: ChatPageProps) {
       setInputValue(drafts[id] ?? "");
     }, 0);
 
-    // roomタイトル取得
-    fetch("/api/rooms").then(async (res) => {
-      if (!res.ok) return;
-      const rooms = await res.json();
-      const room = rooms.find((r: { id: string; title: string }) => r.id === id);
-      if (room) {
-        setRoomTitle(room.title);
-        return;
-      }
-      setRoomMissing(true);
-      router.replace("/");
-    });
+    if (userId) {
+      fetch("/api/rooms", { headers: { "x-user-id": userId } }).then(async (res) => {
+        if (!res.ok) return;
+        const rooms = await res.json();
+        const room = rooms.find((r: { id: string; title: string }) => r.id === id);
+        if (room) {
+          setRoomTitle(room.title);
+        } else {
+          setRoomMissing(true);
+          router.replace("/");
+        }
+      });
+    }
+
     return () => window.clearTimeout(mountTimer);
-  }, [id, router]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [id, userId, router]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fetchMessages = useCallback(async () => {
-    if (roomMissing) return;
+    if (roomMissing || !userId) return;
+    const base = `/api/rooms/${id}/messages`;
     const url = lastSentAtRef.current
-      ? `/api/rooms/${id}/messages?after=${encodeURIComponent(lastSentAtRef.current)}`
-      : `/api/rooms/${id}/messages`;
+      ? `${base}?after=${encodeURIComponent(lastSentAtRef.current)}`
+      : base;
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { headers: { "x-user-id": userId } });
       if (res.status === 404) {
         setRoomMissing(true);
         router.replace("/");
@@ -85,36 +88,29 @@ export default function ChatPage({ params }: ChatPageProps) {
     } catch {
       // ignore
     }
-  }, [id, roomMissing, router]);
+  }, [id, roomMissing, userId, router]);
 
   // ポーリング
   useEffect(() => {
-    if (!mounted) return;
-    const immediateTimer = window.setTimeout(() => {
-      void fetchMessages();
-    }, 0);
+    if (!mounted || !userId) return;
+    const t = window.setTimeout(() => void fetchMessages(), 0);
     const interval = setInterval(fetchMessages, 2000);
-    return () => {
-      window.clearTimeout(immediateTimer);
-      clearInterval(interval);
-    };
-  }, [mounted, fetchMessages]);
+    return () => { window.clearTimeout(t); clearInterval(interval); };
+  }, [mounted, userId, fetchMessages]);
 
   // 自動スクロール
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length]);
 
-  const buildContext = useCallback(() => {
-    return messages
-      .slice(-6)
-      .map((m) => `${m.senderName}：${m.content}`)
-      .join("\n");
-  }, [messages]);
+  const buildContext = useCallback(
+    () => messages.slice(-6).map((m) => `${m.senderName}：${m.content}`).join("\n"),
+    [messages]
+  );
 
   const handleSend = useCallback(async () => {
     const raw = inputValue.trim();
-    if (!raw || isSending || !userName || roomMissing) return;
+    if (!raw || isSending || !userName || !userId || roomMissing) return;
 
     setIsSending(true);
     setInputValue("");
@@ -132,7 +128,7 @@ export default function ChatPage({ params }: ChatPageProps) {
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.needs_change && data.softer && data.softer.trim()) {
+        if (data.needs_change && data.softer?.trim()) {
           finalContent = data.softer.trim();
           wasAiSuggested = true;
         }
@@ -145,20 +141,14 @@ export default function ChatPage({ params }: ChatPageProps) {
     try {
       const res = await fetch(`/api/rooms/${id}/messages`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          senderName: userName,
-          content: finalContent,
-          originalContent: raw,
-          wasAiSuggested,
-        }),
+        headers: { "Content-Type": "application/json", "x-user-id": userId },
+        body: JSON.stringify({ senderName: userName, content: finalContent, originalContent: raw, wasAiSuggested }),
       });
       if (res.status === 404) {
         setRoomMissing(true);
         router.replace("/");
         return;
       }
-      // すぐ取得してUIを更新
       await fetchMessages();
     } catch {
       // ignore
@@ -166,7 +156,7 @@ export default function ChatPage({ params }: ChatPageProps) {
 
     setIsSending(false);
     textareaRef.current?.focus();
-  }, [id, inputValue, isSending, userName, roomMissing, buildContext, clearDraft, fetchMessages, router]);
+  }, [id, inputValue, isSending, userName, userId, roomMissing, buildContext, clearDraft, fetchMessages, router]);
 
   if (!mounted) {
     return (
@@ -178,15 +168,12 @@ export default function ChatPage({ params }: ChatPageProps) {
 
   return (
     <div className="flex flex-col h-screen" style={{ backgroundColor: "#FAFAF9" }}>
-      {!userName && <UsernamePrompt onConfirm={setUserName} />}
+      {!userId && <AuthModal onAuth={({ userId: uid, loginId, displayName }) => { setUserId(uid); setLoginId(loginId); setUserName(displayName); }} />}
 
       {/* ヘッダー */}
       <header className="shrink-0 bg-white border-b border-gray-100 shadow-sm">
         <div className="max-w-lg mx-auto px-4 py-3 flex items-center gap-3">
-          <button
-            onClick={() => router.push("/")}
-            className="text-gray-400 hover:text-gray-600 p-1 -ml-1"
-          >
+          <button onClick={() => router.push("/")} className="text-gray-400 hover:text-gray-600 p-1 -ml-1">
             ←
           </button>
           <div className="flex-1 min-w-0">
@@ -211,16 +198,13 @@ export default function ChatPage({ params }: ChatPageProps) {
           messages.map((msg) => {
             const isSelf = msg.senderName === userName;
             return (
-              <div
-                key={msg.id}
-                className={`flex mb-3 ${isSelf ? "justify-end" : "justify-start"}`}
-              >
+              <div key={msg.id} className={`flex mb-3 ${isSelf ? "justify-end" : "justify-start"}`}>
                 {!isSelf && (
                   <div className="w-7 h-7 rounded-full bg-gray-200 flex items-center justify-center text-xs font-medium text-gray-600 shrink-0 mr-2 mt-1">
                     {msg.senderName.slice(0, 1)}
                   </div>
                 )}
-                <div className={`max-w-[75%] ${isSelf ? "items-end" : "items-start"} flex flex-col`}>
+                <div className={`max-w-[75%] flex flex-col ${isSelf ? "items-end" : "items-start"}`}>
                   {!isSelf && (
                     <span className="text-xs text-gray-400 mb-1 ml-1">{msg.senderName}</span>
                   )}
@@ -242,7 +226,6 @@ export default function ChatPage({ params }: ChatPageProps) {
           })
         )}
 
-        {/* 送信中のインジケータ */}
         {isSending && (
           <div className="flex justify-end mb-3">
             <div className="bg-blue-100 rounded-2xl rounded-br-sm px-4 py-2.5 flex items-center gap-2">
@@ -261,16 +244,8 @@ export default function ChatPage({ params }: ChatPageProps) {
           <textarea
             ref={textareaRef}
             value={inputValue}
-            onChange={(e) => {
-              setInputValue(e.target.value);
-              setDraft(id, e.target.value);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && e.shiftKey) {
-                e.preventDefault();
-                handleSend();
-              }
-            }}
+            onChange={(e) => { setInputValue(e.target.value); setDraft(id, e.target.value); }}
+            onKeyDown={(e) => { if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); handleSend(); } }}
             disabled={isSending}
             placeholder="メッセージを書く… (Shift+Enter で送信)"
             rows={1}
